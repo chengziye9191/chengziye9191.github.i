@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>学生查询 · 卡密管理</title>
+<style>
+  :root{--bg:#f4f5f7;--card:#fff;--tx:#101418;--sub:#6b7280;--line:#e6e8eb;--accent:#2563eb;--warn:#b45309;--ok:#0f8a5f;--bad:#c0392b}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--tx);font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;font-size:15px;line-height:1.5}
+  .wrap{max-width:760px;margin:0 auto;padding:20px 14px 40px}
+  h1{font-size:20px;margin:0 0 16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px}
+  .card h2{font-size:15px;margin:0 0 10px}
+  label{display:block;font-size:13px;color:var(--sub);margin:0 0 6px}
+  input[type=password],textarea{width:100%;padding:10px 12px;font-size:15px;color:var(--tx);background:var(--bg);border:1px solid var(--line);border-radius:10px;outline:none}
+  textarea{min-height:120px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;letter-spacing:1px;resize:vertical}
+  input:focus,textarea:focus{border-color:var(--accent)}
+  button{display:inline-block;margin-top:10px;padding:9px 16px;font-size:14px;font-weight:600;color:#fff;background:var(--accent);border:0;border-radius:10px;cursor:pointer}
+  button.ghost{background:var(--bg);color:var(--tx);border:1px solid var(--line);font-weight:500}
+  button.danger{background:var(--bad)}
+  button:disabled{opacity:.6}
+  .hint{font-size:12px;color:var(--sub);margin:4px 0 0}
+  .res{font-size:13px;margin-top:8px;min-height:18px}
+  .res.ok{color:var(--ok)} .res.bad{color:var(--bad)}
+  #stats{font-size:13px;color:var(--sub);margin-bottom:8px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line)}
+  th{color:var(--sub);font-weight:500}
+  td.code{font-family:ui-monospace,Menlo,Consolas,monospace;letter-spacing:.5px}
+  .tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px}
+  .tag.unused{background:#e4f6ee;color:var(--ok)} .tag.used{background:#fdf1e3;color:var(--warn)} .tag.revoked{background:#fbe9e7;color:var(--bad)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>学生查询 · 卡密管理</h1>
+
+  <div class="card">
+    <h2>管理口令</h2>
+    <label>粘贴 Netlify 里设置的 ADMIN_TOKEN</label>
+    <input id="token" type="password" placeholder="管理口令" autocomplete="off">
+    <button id="save">保存口令</button>
+    <div class="hint">口令只存在你手机浏览器里（localStorage），不会上传保存。</div>
+  </div>
+
+  <div class="card">
+    <h2>导入卡密</h2>
+    <div class="hint">每行一张卡密；也可以直接上传 gen_cards.py 生成的 cards.txt</div>
+    <input id="file" type="file" accept=".txt" style="margin:8px 0 0">
+    <textarea id="import-txt" placeholder="XXXX-XXXX-XXXX"></textarea>
+    <button id="import">导入</button>
+    <div id="import-result" class="res"></div>
+  </div>
+
+  <div class="card">
+    <h2>卡密列表</h2>
+    <div id="stats"></div>
+    <button id="refresh" class="ghost">刷新</button>
+    <table>
+      <thead><tr><th>卡密</th><th>状态</th><th>使用时间</th><th>操作</th></tr></thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+(function(){
+  "use strict";
+  var tEl=document.getElementById('token'),
+      saveBtn=document.getElementById('save'),
+      ft=document.getElementById('file'),
+      it=document.getElementById('import-txt'),
+      imp=document.getElementById('import'),
+      ir=document.getElementById('import-result'),
+      stats=document.getElementById('stats'),
+      refresh=document.getElementById('refresh'),
+      tb=document.getElementById('tbody');
+
+  var TOKEN='';
+  try{ TOKEN=localStorage.getItem('adm_token')||''; }catch(e){}
+  tEl.value=TOKEN;
+
+  function api(path, method, body){
+    var opts={method:method||'GET',headers:{}};
+    if(TOKEN) opts.headers['Authorization']='Bearer '+TOKEN;
+    if(body){ opts.headers['Content-Type']='application/json'; opts.body=JSON.stringify(body); }
+    return fetch('/api/admin'+path, opts).then(function(r){ return r.json().catch(function(){ return {ok:false,reason:'服务异常'}; }); });
+  }
+
+  saveBtn.addEventListener('click', function(){
+    TOKEN=tEl.value.trim();
+    try{ localStorage.setItem('adm_token', TOKEN); }catch(e){}
+    alert(TOKEN ? '口令已保存' : '口令已清空');
+    list();
+  });
+
+  ft.addEventListener('change', function(){
+    var f=ft.files[0]; if(!f) return;
+    var r=new FileReader();
+    r.onload=function(){ it.value=r.result; };
+    r.readAsText(f);
+  });
+
+  imp.addEventListener('click', function(){
+    var cards=it.value.split(/[\s,;]+/).map(function(s){return s.trim();}).filter(Boolean);
+    if(!cards.length){ ir.textContent='请先填写卡密'; ir.className='res bad'; return; }
+    imp.disabled=true; ir.textContent='导入中…'; ir.className='res';
+    api('?action=import','POST',{cards:cards}).then(function(j){
+      imp.disabled=false;
+      if(j.ok){ ir.textContent='导入成功：新增 '+j.added+' 张，跳过 '+j.skipped+' 张'; ir.className='res ok'; }
+      else{ ir.textContent='失败：'+(j.reason||''); ir.className='res bad'; }
+      list();
+    });
+  });
+
+  function list(){
+    api('?action=list').then(function(j){
+      if(!j.ok){ stats.textContent='加载失败：'+(j.reason||''); return; }
+      stats.textContent='共 '+j.total+' 张 · 未用 '+j.unused+' · 已用 '+j.used+' · 停用 '+j.revoked;
+      tb.innerHTML='';
+      (j.cards||[]).forEach(function(c){
+        var tr=document.createElement('tr');
+        var code=document.createElement('td'); code.className='code'; code.textContent=c.code;
+        var st=document.createElement('td');
+        var tag=document.createElement('span'); tag.className='tag';
+        if(c.revoked){ tag.className+=' revoked'; tag.textContent='停用'; }
+        else if(c.used){ tag.className+=' used'; tag.textContent='已用'; }
+        else{ tag.className+=' unused'; tag.textContent='未用'; }
+        st.appendChild(tag);
+        var ut=document.createElement('td'); ut.textContent=c.usedAt?c.usedAt.replace('T',' ').slice(0,19):'—';
+        var op=document.createElement('td');
+        if(!c.used && !c.revoked){
+          var b=document.createElement('button'); b.className='danger'; b.textContent='停用';
+          b.addEventListener('click', function(){
+            api('?action=revoke','POST',{code:c.code}).then(function(){ list(); });
+          });
+          op.appendChild(b);
+        }
+        tr.appendChild(code); tr.appendChild(st); tr.appendChild(ut); tr.appendChild(op);
+        tb.appendChild(tr);
+      });
+    });
+  }
+
+  refresh.addEventListener('click', list);
+  list();
+})();
+</script>
+</body>
+</html>
